@@ -10,6 +10,7 @@ data/
 hakwiki.txt
 mlruns/
 mlflow.db
+wandb/
 mlartifacts/
 checkpoints/
 
