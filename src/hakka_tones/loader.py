@@ -4,6 +4,7 @@ A batch is a dict of tensors (B = sentences, T = longest sentence, C = longest s
   syllables   (B, T)     long   syllable ids (0 = padding, 1 = unknown)
   chars       (B, T, C)  long   character ids per syllable, for the char CNN
   caps        (B, T)     long   1 if the syllable was capitalized
+  word_pos    (B, T)     long   position in its hyphen-joined word: 1 single, 2 begin, 3 inside, 4 end (0 = padding)
   tags        (B, T)     long   tag ids in TAGS order; padding positions hold 0 but are masked
   mask        (B, T)     bool   real tokens (what the CRF needs)
   hakka_mask  (B, T)     bool   real Hakka syllables, i.e. not X (what gets scored)
@@ -25,6 +26,18 @@ from hakka_tones.evaluate import load_split
 PAD, UNK = 0, 1
 MAX_CHARS = 12  # Hakka syllables have at most 7 letters; only long foreign words get truncated
 TAG_TO_ID = {tag: i for i, tag in enumerate(TAGS)}
+SINGLE, BEGIN, INSIDE, END = 1, 2, 3, 4  # word positions; 0 is padding
+NUM_WORD_POS = 5
+
+
+def word_positions(word_ids):
+    """'ki he fa-hok-ka' -> single, single, begin, inside, end. Hyphens mark words in Pha̍k-fa-sṳ."""
+    out = []
+    for i, w in enumerate(word_ids):
+        starts = i == 0 or word_ids[i - 1] != w
+        ends = i == len(word_ids) - 1 or word_ids[i + 1] != w
+        out.append(SINGLE if starts and ends else BEGIN if starts else END if ends else INSIDE)
+    return out
 
 
 class Vocab:
@@ -77,6 +90,7 @@ class TaggingDataset(Dataset):
                 "syllables": torch.tensor([syllable_vocab[s] for s in rec["syllables"]]),
                 "chars": [torch.tensor([char_vocab[ch] for ch in s[:MAX_CHARS]]) for s in rec["syllables"]],
                 "caps": torch.tensor(rec["caps"]),
+                "word_pos": torch.tensor(word_positions(rec["word_ids"])),
                 "tags": torch.tensor([TAG_TO_ID[t] for t in rec["tags"]]),
             })
 
@@ -99,6 +113,7 @@ def collate(items):
         "syllables": torch.full((B, T), PAD),
         "chars": torch.full((B, T, C), PAD),
         "caps": torch.zeros(B, T, dtype=torch.long),
+        "word_pos": torch.full((B, T), PAD),
         "tags": torch.zeros(B, T, dtype=torch.long),
         "mask": torch.zeros(B, T, dtype=torch.bool),
         "index": torch.tensor([it["index"] for it in items]),
@@ -107,6 +122,7 @@ def collate(items):
         n = len(it["syllables"])
         batch["syllables"][b, :n] = it["syllables"]
         batch["caps"][b, :n] = it["caps"]
+        batch["word_pos"][b, :n] = it["word_pos"]
         batch["tags"][b, :n] = it["tags"]
         batch["mask"][b, :n] = True
         for t, ch in enumerate(it["chars"]):

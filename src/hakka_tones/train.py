@@ -112,7 +112,8 @@ def train(args):
     device = pick_device(args.device)
     loaders, syllable_vocab, char_vocab = get_loaders(args.data, args.batch_size, args.seed, args.train_fraction)
     train_words = train_word_set(loaders["train"].dataset.records)
-    model = Tagger(len(syllable_vocab), len(char_vocab), len(TAGS), head=args.head, dropout=args.dropout).to(device)
+    model = Tagger(len(syllable_vocab), len(char_vocab), len(TAGS), head=args.head, dropout=args.dropout,
+                   word_dropout=args.word_dropout).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
 
     out = Path(args.out) / run_name(args)
@@ -176,11 +177,12 @@ def main():
     parser.add_argument("--head", choices=["crf", "softmax"], default="crf")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--train-fraction", type=float, default=1.0)
-    parser.add_argument("--epochs", type=int, default=30)
+    parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--patience", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--dropout", type=float, default=0.3)
+    parser.add_argument("--word-dropout", type=float, default=0.0, help="share of syllable ids replaced by <unk>")
     parser.add_argument("--clip", type=float, default=5.0)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--data", default="data/processed")

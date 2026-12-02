@@ -60,6 +60,21 @@ def test_overfits_a_tiny_batch(head):
     assert model.predict(batch) == gold
 
 
+def test_word_dropout_only_in_training():
+    model, ds = setup("crf")
+    model.word_dropout = 1.0  # every syllable id hidden
+    batch = collate([ds[i] for i in range(len(ds))])
+    unk_batch = {**batch, "syllables": batch["syllables"].masked_fill(batch["mask"], 1)}
+    model.eval()
+    with torch.no_grad():
+        assert not torch.allclose(model.emissions(batch), model.emissions(unk_batch))
+    model.train()
+    model.dropout.p = 0.0
+    model.lstm.dropout = 0.0
+    with torch.no_grad():
+        torch.testing.assert_close(model.emissions(batch), model.emissions(unk_batch))
+
+
 def test_parameter_counts_add_up_and_crf_is_tiny():
     crf_model, _ = setup("crf")
     softmax_model, _ = setup("softmax")
@@ -73,13 +88,14 @@ def test_gradient_norms_cover_every_component():
     model, ds = setup("crf")
     model.loss(collate([ds[i] for i in range(len(ds))])).backward()
     norms = model.gradient_norms()
-    assert set(norms) == {"syllable_embed", "char_cnn", "emission", "lstm_l0", "lstm_l1", "crf"}
+    assert set(norms) == {"syllable_embed", "char_cnn", "word_features", "emission", "lstm_l0", "lstm_l1", "crf"}
     assert all(v > 0 for v in norms.values())
 
 
 def test_full_size_parameter_count():
     model = Tagger(3199, 24, len(TAGS), head="crf")
     counts = model.parameter_counts()
-    assert counts["BiLSTM layer 1"] == 2 * (4 * 256 * (192 + 256) + 8 * 256)
+    assert counts["BiLSTM layer 1"] == 2 * (4 * 256 * (216 + 256) + 8 * 256)  # 128 + 64 + 16 + 8 inputs
+    assert counts["word-position embedding"] == 5 * 16 and counts["capitalization embedding"] == 2 * 8
     assert counts["BiLSTM layer 2"] == 2 * (4 * 256 * (512 + 256) + 8 * 256)
     assert 2.5e6 < counts["total"] < 3.0e6

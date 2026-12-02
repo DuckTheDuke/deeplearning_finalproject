@@ -3,8 +3,9 @@ import json
 import torch
 
 from hakka_tones.data import TAGS, sentence_record
-from hakka_tones.loader import (PAD, TAG_TO_ID, UNK, BucketBatchSampler, TaggingDataset, Vocab, build_vocabs,
-                                collate, get_loaders, ids_to_tags, load_vocabs, save_vocabs)
+from hakka_tones.loader import (BEGIN, END, INSIDE, PAD, SINGLE, TAG_TO_ID, UNK, BucketBatchSampler,
+                                TaggingDataset, Vocab, build_vocabs, collate, get_loaders, ids_to_tags,
+                                load_vocabs, save_vocabs, word_positions)
 
 
 def rec(text, article_id="a"):
@@ -56,6 +57,16 @@ def test_hakka_mask_excludes_foreign_tokens():
     assert batch["tags"][0].tolist()[2] == TAG_TO_ID["X"]
     assert batch["hakka_mask"][0].tolist() == [True, True, False, True, True, True]
     assert ids_to_tags(batch["tags"][0].tolist()) == TRAIN[1]["tags"]
+
+
+def test_word_positions_from_hyphens():
+    syllables, chars = build_vocabs(TRAIN)
+    batch = collate([TaggingDataset(TRAIN, syllables, chars)[1], TaggingDataset(TRAIN, syllables, chars)[2]])
+    # "Kì chhai Nobel Fa-ho̍k-kâ." -> single single single begin inside end
+    assert batch["word_pos"][0].tolist() == [SINGLE, SINGLE, SINGLE, BEGIN, INSIDE, END]
+    # "Sṳ̀n he sṳ́." -> three single syllables, then padding
+    assert batch["word_pos"][1].tolist() == [SINGLE, SINGLE, SINGLE, PAD, PAD, PAD]
+    assert word_positions([0, 0]) == [BEGIN, END]
 
 
 def test_bucket_sampler_covers_every_sentence_once():
