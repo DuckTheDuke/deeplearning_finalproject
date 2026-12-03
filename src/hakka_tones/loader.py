@@ -169,12 +169,8 @@ def make_loader(dataset, batch_size=32, shuffle=True, seed=0):
     return DataLoader(dataset, batch_sampler=sampler, collate_fn=collate)
 
 
-def get_loaders(data_dir="data/processed", batch_size=32, seed=0, train_fraction=1.0):
-    """Train/val/test loaders plus the vocabularies.
-
-    train_fraction < 1 keeps that share of training ARTICLES (for the learning-curve experiment);
-    the vocabulary is built from whatever training data is kept.
-    """
+def load_splits(data_dir="data/processed", seed=0, train_fraction=1.0):
+    """Train/val/test records. train_fraction < 1 keeps that share of training ARTICLES (learning curve)."""
     data_dir = Path(data_dir)
     splits = {name: load_split(data_dir / f"{name}.jsonl") for name in ("train", "val", "test")}
     if train_fraction < 1.0:
@@ -182,7 +178,16 @@ def get_loaders(data_dir="data/processed", batch_size=32, seed=0, train_fraction
         random.Random(seed).shuffle(articles)
         keep = set(articles[:int(train_fraction * len(articles))])
         splits["train"] = [r for r in splits["train"] if r["article_id"] in keep]
+    return splits
 
+
+def get_loaders(data_dir="data/processed", batch_size=32, seed=0, train_fraction=1.0):
+    """Train/val/test loaders plus the vocabularies.
+
+    train_fraction < 1 keeps that share of training ARTICLES (for the learning-curve experiment);
+    the vocabulary is built from whatever training data is kept.
+    """
+    splits = load_splits(data_dir, seed, train_fraction)
     syllable_vocab, char_vocab = build_vocabs(splits["train"])
     datasets = {name: TaggingDataset(recs, syllable_vocab, char_vocab) for name, recs in splits.items()}
     loaders = {name: make_loader(ds, batch_size, shuffle=(name == "train"), seed=seed)
