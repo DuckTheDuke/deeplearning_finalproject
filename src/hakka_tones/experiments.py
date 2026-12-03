@@ -12,6 +12,9 @@ failed run just start the script again. Logs go to checkpoints/logs/<run>.log.
   uv run python -m hakka_tones.experiments --parallel 2 --wandb
   uv run python -m hakka_tones.experiments --only exp1      # just the 6 full-data runs
   uv run python -m hakka_tones.experiments --summarize      # tables only, writes docs/experiments.md
+
+--summarize also runs paired significance tests (McNemar and paired bootstrap, see evaluate.compare) on
+CRF vs softmax for each seed of Exp 1, using each run's test_predictions.json.
 """
 import argparse
 import json
@@ -20,6 +23,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+from hakka_tones.evaluate import PREDICTIONS_FILE, compare, load_predictions, load_split
 
 SEEDS = (0, 1, 2)
 HEADS = ("crf", "softmax")
@@ -92,7 +97,38 @@ def mean_std(values):
     return f"{statistics.mean(values):.2%} ± {statistics.stdev(values):.2%}"
 
 
-def summarize(out_dir, path="docs/experiments.md"):
+def significance_lines(out, data_dir, fraction=1.0, n_resamples=10_000):
+    """Markdown table: CRF vs softmax on the test set, paired by seed (same data order, same test set)."""
+    lines = ["## Significance: CRF vs softmax (Exp 1, test set)", "",
+             "Paired tests per seed, A = CRF, B = softmax. McNemar counts the syllables (or sentences) only one "
+             "head got right; the bootstrap resamples whole test sentences "
+             f"({n_resamples:,} resamples) and gives a 95% interval for A - B. Two-sided p-values.", "",
+             "| seed | level | CRF | softmax | Δ (95% CI) | bootstrap p | only CRF right | only softmax right "
+             "| McNemar exact p |", "|---|---|---|---|---|---|---|---|---|"]
+    records, missing = None, []
+    for seed in SEEDS:
+        dirs = [out / run_name(head, fraction, seed) for head in ("crf", "softmax")]
+        if not all((d / PREDICTIONS_FILE).exists() for d in dirs):
+            missing.append(seed)
+            continue
+        if records is None:
+            records = load_split(Path(data_dir) / "test.jsonl")
+        r = compare(records, *(load_predictions(d) for d in dirs), n_resamples=n_resamples, seed=seed)
+        for level, a, b, boot, mc in (("syllable acc", r["acc_a"], r["acc_b"], r["syllable_bootstrap"],
+                                       r["syllable_mcnemar"]),
+                                      ("sentence exact", r["exact_a"], r["exact_b"], r["sentence_bootstrap"],
+                                       r["sentence_mcnemar"])):
+            lines.append(f"| {seed} | {level} | {a:.2%} | {b:.2%} | {boot['delta']:+.2%} "
+                         f"({boot['ci_low']:+.2%}, {boot['ci_high']:+.2%}) | {boot['p']:.4f} | {mc['only_a']:,} "
+                         f"| {mc['only_b']:,} | {mc['p_exact']:.2g} |")
+    if missing:
+        lines += ["", f"Seeds without {PREDICTIONS_FILE} for both heads (skipped): "
+                      + ", ".join(map(str, missing)) + "."]
+    lines.append("")
+    return lines
+
+
+def summarize(out_dir, path="docs/experiments.md", data_dir="data/processed"):
     """Mean ± std over seeds of the test metrics, per head and training fraction."""
     out = Path(out_dir)
     metrics = [("acc_all", "all"), ("acc_seen", "seen words"), ("acc_unseen", "unseen words"),
@@ -112,6 +148,7 @@ def summarize(out_dir, path="docs/experiments.md"):
                 epochs = ", ".join(str(r["best_epoch"]) for r in results) or "–"
                 lines.append(f"| {head} | {fraction:.0%} | {len(results)} | " + " | ".join(cells) + f" | {epochs} |")
         lines.append("")
+    lines += significance_lines(out, data_dir)
     Path(path).write_text("\n".join(lines), encoding="utf-8")
     print("\n".join(lines))
     print(f"-> {path}")
@@ -122,6 +159,7 @@ def main():
     parser.add_argument("--parallel", type=int, default=3, help="runs at once (3 suits a 12 GB GPU)")
     parser.add_argument("--only", choices=sorted(FRACTIONS), help="run one experiment's runs only")
     parser.add_argument("--out", default="checkpoints")
+    parser.add_argument("--data", default="data/processed", help="for the test set in --summarize")
     parser.add_argument("--wandb", action="store_true")
     parser.add_argument("--summarize", action="store_true", help="skip training, just write the tables")
     parser.add_argument("--dry-run", action="store_true", help="print the commands and stop")
@@ -133,7 +171,7 @@ def main():
         return
     if not args.summarize:
         launch(runs, args)
-    summarize(args.out)
+    summarize(args.out, data_dir=args.data)
 
 
 if __name__ == "__main__":

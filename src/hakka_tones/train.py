@@ -20,7 +20,7 @@ import numpy as np
 import torch
 
 from hakka_tones.data import TAGS
-from hakka_tones.evaluate import evaluate, train_word_set
+from hakka_tones.evaluate import PREDICTIONS_FILE, evaluate, train_word_set
 from hakka_tones.loader import get_loaders, ids_to_tags, save_vocabs
 from hakka_tones.model import Tagger
 
@@ -159,7 +159,10 @@ def train(args):
 
         model.load_state_dict(torch.load(out / "model.pt", map_location=device))
         val = score(model, loaders["val"], device, train_words)
-        test = score(model, loaders["test"], device, train_words)
+        test_preds = predict_split(model, loaders["test"], device)
+        test = evaluate(loaders["test"].dataset.records, test_preds, train_words)
+        # kept for the paired significance tests (hakka_tones.evaluate.compare) between runs
+        (out / PREDICTIONS_FILE).write_text(json.dumps(test_preds), encoding="utf-8")
         tracker.summary({"best_epoch": best_epoch, **{f"best_val_{k}": v for k, v in val.items()},
                          **{f"test_{k}": v for k, v in test.items()}})
         results = {"run": run_name(args), "args": vars(args), "device": str(device), "best_epoch": best_epoch,
