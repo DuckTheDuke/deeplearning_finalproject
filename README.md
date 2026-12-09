@@ -18,3 +18,12 @@ Download `20231101.hak/train-00000-of-00001.parquet` from
 ```bash
 uv run python check_hakwiki.py path/to/train-00000-of-00001.parquet
 ```
+
+## License
+
+The code is released under the [MIT License](LICENSE).
+
+The data is not part of this repository. It comes from Hakka Wikipedia via
+[wikimedia/wikipedia](https://huggingface.co/datasets/wikimedia/wikipedia) (dump `20231101.hak`), whose text is
+licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The example sentences quoted in
+`docs/` are Hakka Wikipedia text under that license, as would be any processed splits or models derived from it.
