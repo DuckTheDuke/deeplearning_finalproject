@@ -1,0 +1,311 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[safe]{tipa}            % tone diacritics: vertical line above, diaeresis below
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+
+\newcommand{\pfs}{Ph\textvbaraccent{a}k-fa-s\textsubumlaut{u}}
+\newcommand{\vb}[1]{\textvbaraccent{#1}}
+\newcommand{\su}{s\textsubumlaut{u}}
+\newcommand{\pmv}[1]{\,$\pm$\,#1}
+
+\begin{document}
+
+\title{Restoring Hakka Tone Marks with a From-Scratch BiLSTM-CRF:\\ Does the CRF Layer Help?}
+
+\author{\IEEEauthorblockN{Sunny Cheung}
+\IEEEauthorblockA{COMP 395 Deep Learning, Final Project\\
+Code: \url{https://github.com/DuckTheDuke/deeplearning_finalproject}}}
+
+\maketitle
+
+\begin{abstract}
+Hakka written in the \pfs{} romanization marks tone with diacritics, but much Hakka text is typed without them.
+We restore the marks by tagging each toneless syllable with one of five tones, using a BiLSTM tagger with either a
+per-syllable softmax head or a linear-chain CRF head that we implemented from scratch and verified against
+\texttt{pytorch-crf}. On 40,299 test syllables from held-out Hakka Wikipedia articles, the BiLSTM-CRF reaches
+93.39\pmv{0.16}\% accuracy and the BiLSTM-softmax 93.18\pmv{0.07}\% (3 seeds each). Paired tests find the gap
+significant for one seed of three, the predicted CRF advantage at 10\% and 30\% of the data did not appear, and
+neither model clearly beats a feature-based linear CRF (93.4\%). We trace the small effect to the data: adjacent
+tones share only 0.025 bits of mutual information, so the learned transitions are tiny and Viterbi decoding
+changes 0.35\% of predictions. Unseen words remain the main error source (about 72\% accuracy vs.\ 95.5\% on seen words).
+\end{abstract}
+
+\section{Introduction}
+Hakka is a Sinitic language spoken by tens of millions of people, but it has few digital language tools. Its
+Latin orthography, \pfs{}, writes each syllable's tone as a diacritic: circumflex (\^a), grave (\`a), acute
+(\'a), a vertical line (\vb{a}), or no mark. Text typed on ordinary keyboards often drops these marks, and the
+result is ambiguous: the same toneless syllable \emph{yu} is \emph{y\`u} in some words and \emph{y\^u} in others.
+Restoring the marks makes such text readable and searchable, and is a small, well-defined step toward Hakka
+language technology.
+
+We frame restoration as sequence labeling: given toneless, lowercased syllables, predict one tone tag per syllable.
+Context matters. Choosing each syllable's most frequent tone gives only 78.9\% accuracy, while looking up whole
+hyphen-joined words gives 92.1\%. The remaining errors come mostly from words never seen in training.
+
+\textbf{Research question.} Does an explicit linear-chain CRF on top of a BiLSTM, which scores whole tag sequences,
+improve tone restoration over an independent per-syllable softmax? We stated three predictions before training:
+(1) the CRF is slightly better overall and clearly better on whole-sentence exact match; (2) accuracy on unseen
+words is far below seen words, and the neural models beat word lookup there; (3) the CRF's advantage grows with
+less training data, since its transition matrix acts as a prior that needs few examples.
+
+\textbf{Contributions.} (i) A clean, leakage-free Hakka tone-restoration benchmark built from Hakka Wikipedia;
+(ii) a CRF layer (sequence score, forward algorithm, Viterbi) written from the equations and unit-tested against a
+reference library; (iii) 18 controlled GPU runs with paired significance tests; and (iv) an analysis of
+\emph{why} the CRF barely helps on this task.
+
+\section{Related Work}
+\textbf{Conditional random fields.} Lafferty et al.~\cite{lafferty2001crf} introduced linear-chain CRFs, which
+model $p(\mathbf{y}\mid\mathbf{x})$ globally over the tag sequence and avoid the label-bias problem of locally
+normalized models. Our linear-CRF baseline uses CRFsuite~\cite{okazaki2007crfsuite} with hand-made features.
+
+\textbf{Neural sequence taggers.} Huang et al.~\cite{huang2015bilstmcrf} put a CRF on top of a bidirectional
+LSTM~\cite{hochreiter1997lstm} and reported gains over BiLSTM-softmax on POS tagging, chunking and NER. Lample
+et al.~\cite{lample2016ner} and Ma and Hovy~\cite{ma2016end} added character-level LSTM or CNN encoders, which
+help with rare and unseen words. Our model follows this design (syllable embedding + character CNN + BiLSTM +
+CRF), applied to tone tags rather than entity or POS tags.
+
+\textbf{Is the CRF worth it?} Reimers and Gurevych~\cite{reimers2017reporting} showed that differences between
+BiLSTM tagger variants are often smaller than seed-to-seed variance, and that a CRF output layer helps most when
+labels have strong dependencies (such as BIO constraints in NER). This motivates our use of multiple seeds and
+paired tests, and our analysis of how much dependency there is between adjacent tones.
+
+\textbf{Diacritic restoration.} N\'aplava et al.~\cite{naplava2018diacritics} restored diacritics in 23 languages
+with character-level recurrent networks plus a language model. We work at the syllable level, which suits
+\pfs{}, where each syllable carries exactly one tone and hyphens mark word boundaries; we are not aware of prior
+neural work on Hakka tone restoration.
+
+\section{Methods}
+\subsection{Dataset and preprocessing}
+We use the Hakka Wikipedia dump of 2023-11-01 (\texttt{wikimedia/wikipedia}, config \texttt{20231101.hak}).
+Of 10,246 articles we drop 171 exact duplicates and 463 that are more than half Chinese characters, leaving 9,430.
+Text is split into sentences and syllables; each syllable's diacritic is stripped into a tag, and the syllable is
+lowercased. Foreign words (tag X) are kept as input but never scored. We split \emph{by article} 80/10/10 (seed 0),
+so no article appears in two splits, and build all vocabularies from the training split only. Train has 18,443
+sentences (316,354 Hakka syllables), validation 2,243 (38,824), and test 2,363 (40,299). Tag shares in train are:
+none 41.2\%, circumflex 23.6\%, grave 18.4\%, acute 11.3\%, vertical 5.5\%. In the test set, 6.7\% of
+hyphen-joined words (9.4\% of syllables) never occur in training; we call these \emph{unseen}.
+
+\subsection{Model}
+Fig.~\ref{fig:arch} shows the tagger. Each syllable is represented by a syllable embedding (128), a character CNN
+(32-d characters, width-3 convolution, 64 filters, max-pooled), a word-position embedding (16; single, begin,
+inside or end of a hyphen-joined word) and a capitalization embedding (8). The 216-d input passes through a
+2-layer BiLSTM with 256 units per direction and a linear layer giving emission scores $E_{t,j}$ for $K{=}6$ tags.
+The model has 2,967,318 parameters with the CRF head.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=3mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=5mm, inner sep=2pt},
+  emb/.style={box, fill=blue!7, minimum width=12mm},
+  arr/.style={-{Stealth[length=1.6mm]}}]
+\node[box, fill=gray!10, minimum width=78mm] (in) {toneless syllables: \;\textit{ki \; he \; fa-hok-ka}};
+\node[emb, below left=5mm and 15mm of in.south] (se) {syllable\\emb.\ 128};
+\node[emb, right=1.5mm of se] (cc) {char\\CNN 64};
+\node[emb, right=1.5mm of cc] (wp) {word-pos\\emb.\ 16};
+\node[emb, right=1.5mm of wp] (ca) {caps\\emb.\ 8};
+\foreach \n in {se,cc,wp,ca} \draw[arr] (in.south -| \n.north) -- (\n.north);
+\node[box, fill=orange!10, minimum width=78mm, below=5mm of $(cc)!0.5!(wp)$] (cat) {concatenate (216) + dropout 0.3};
+\foreach \n in {se,cc,wp,ca} \draw[arr] (\n.south) -- (\n.south |- cat.north);
+\node[box, fill=green!8, minimum width=78mm, below=of cat] (lstm) {2-layer BiLSTM, 256 units per direction (+ dropout)};
+\node[box, fill=green!8, minimum width=78mm, below=of lstm] (emis) {linear emission layer $\rightarrow E_{t,j}$, 6 tags};
+\draw[arr] (cat) -- (lstm); \draw[arr] (lstm) -- (emis);
+\node[box, fill=red!8, minimum width=36mm, minimum height=8mm, below=5mm of emis.south west, anchor=north west] (soft) {softmax head\\argmax per syllable};
+\node[box, fill=red!8, minimum width=36mm, minimum height=8mm, below=5mm of emis.south east, anchor=north east] (crf) {CRF head (from scratch)\\$A\in\mathbb{R}^{6\times6}$, start, end; Viterbi};
+\draw[arr] (emis.south -| soft.north) -- (soft.north);
+\draw[arr] (emis.south -| crf.north) -- (crf.north);
+\node[box, fill=gray!10, minimum width=78mm, below=4mm of $(soft.south)!0.5!(crf.south)$] (out) {one tone tag per syllable (5 tones or X) $\Rightarrow$ tone marks restored};
+\draw[arr] (soft.south) -- (soft.south |- out.north); \draw[arr] (crf.south) -- (crf.south |- out.north);
+\end{tikzpicture}
+\caption{Tagger architecture. The two heads share everything below the emission layer; the CRF adds only 48
+parameters.}
+\label{fig:arch}
+\end{figure}
+
+\textbf{Softmax head.} Each syllable is classified independently: the loss is the mean cross-entropy over
+syllables, and prediction is $\arg\max_j E_{t,j}$.
+
+\textbf{CRF head.} With transition matrix $A$ and start/end vectors $\mathbf{s},\mathbf{e}$ (48 parameters), a
+tag sequence $\mathbf{y}$ of length $L$ scores
+\begin{equation}
+S(\mathbf{x},\mathbf{y}) = s_{y_1} + \sum_{t=1}^{L} E_{t,y_t} + \sum_{t=2}^{L} A_{y_{t-1},y_t} + e_{y_L},
+\end{equation}
+and $p(\mathbf{y}\mid\mathbf{x}) = \exp S(\mathbf{x},\mathbf{y}) / Z(\mathbf{x})$. The forward algorithm computes
+$\log Z$ in $O(LK^2)$:
+$\alpha_1(j) = s_j + E_{1,j}$, $\alpha_t(j) = E_{t,j} + \log\sum_i \exp(\alpha_{t-1}(i) + A_{ij})$,
+$\log Z = \log\sum_j \exp(\alpha_L(j) + e_j)$. Training minimizes the mean over sentences of
+$-\log p(\mathbf{y}\mid\mathbf{x}) = \log Z - S(\mathbf{x},\mathbf{y})$; autograd through the forward recursion
+gives the gradient $\partial\mathcal{L}/\partial E_{t,j} = p(y_t{=}j\mid\mathbf{x}) - \mathbb{1}[y_t{=}j]$
+(marginal minus gold). Decoding uses Viterbi, the same recursion with $\max$ in place of log-sum-exp, plus
+back-pointers. Padding is handled by masks. Unit tests check all three functions against \texttt{pytorch-crf}
+and against brute-force enumeration on small inputs.
+
+\subsection{Training}
+Both heads use the same configuration, chosen on validation before any test evaluation: Adam (learning rate
+$10^{-3}$), batch size 32 with length-bucketed batches, dropout 0.3, gradient-norm clipping at 5, up to 40 epochs,
+and early stopping with patience 5 on validation accuracy (the best checkpoint is evaluated). All 18 runs (2 heads
+$\times$ 3 data fractions $\times$ 3 seeds) ran on one NVIDIA RTX 4070, three at a time, taking 57.8 GPU-minutes in
+total; a CRF epoch took about 12\,s and a softmax epoch about 9\,s. Every run logged training loss, per-component
+gradient norms and validation metrics to MLflow and Weights \& Biases.
+
+\subsection{Baselines, metrics and tests}
+Baselines: \emph{syllable majority} (most frequent tone per syllable), \emph{word majority} (most frequent tone
+pattern per hyphen-joined word, falling back to syllables), and a feature-based \emph{linear CRF} (CRFsuite).
+Metrics are computed over Hakka syllables only: accuracy on all, seen-word and unseen-word syllables; macro-F1 over
+the five tones; and sentence exact match (every syllable right). To compare the heads we pair runs by seed and use
+McNemar's exact test~\cite{dietterich1998approximate} on the syllables only one head got right, plus a paired
+bootstrap over whole test sentences (10,000 resamples) for 95\% confidence intervals.
+
+\section{Results}
+\begin{table}[t]
+\centering
+\caption{Test results (\%). Neural rows: mean $\pm$ std over 3 seeds.}
+\label{tab:main}
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+model & all & seen & unseen & macro-F1 & exact \\
+\midrule
+syllable majority & 78.9 & 80.2 & 65.9 & 77.8 & 17.7 \\
+word majority     & 92.1 & 94.8 & 65.9 & 91.9 & 53.1 \\
+linear CRF        & 93.4 & \textbf{95.7} & 71.4 & \textbf{93.3} & 58.9 \\
+\midrule
+BiLSTM-softmax & 93.18\pmv{.07} & 95.44\pmv{.10} & 71.30\pmv{.28} & 93.05\pmv{.06} & 59.71\pmv{.73} \\
+BiLSTM-CRF     & \textbf{93.39}\pmv{.16} & 95.61\pmv{.15} & \textbf{71.90}\pmv{.38} & 93.29\pmv{.15} & \textbf{60.15}\pmv{.65} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\textbf{Exp.~1: CRF vs.\ softmax.} Table~\ref{tab:main} shows the BiLSTM-CRF ahead of the BiLSTM-softmax on every
+metric on average, by 0.21 points overall and 0.44 points in sentence exact match, but the gaps are within about
+two standard deviations. Table~\ref{tab:sig} gives the paired tests: seed 0 shows a significant gain (+0.47 points,
+95\% CI +0.28 to +0.66; sentence exact +1.95 points), while seeds 1 and 2 do not ($p = 0.31$ and $0.52$), and
+seed 1's CRF is \emph{worse} on sentence exact match. Prediction (1) is therefore only weakly supported. Neither
+neural model clearly beats the linear CRF baseline (93.4\%).
+
+\begin{table}[t]
+\centering
+\caption{Paired tests, CRF minus softmax, per seed (test set).}
+\label{tab:sig}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}cccc@{}}
+\toprule
+seed & syllable acc.\ $\Delta$ (95\% CI) & McNemar $p$ & sentence exact $\Delta$ (95\% CI) \\
+\midrule
+0 & $+0.47$ ($+0.28$, $+0.66$) & $9.2{\times}10^{-7}$ & $+1.95$ ($+0.76$, $+3.13$) \\
+1 & $+0.10$ ($-0.09$, $+0.29$) & 0.32 & $-0.76$ ($-1.95$, $+0.38$) \\
+2 & $+0.06$ ($-0.13$, $+0.25$) & 0.52 & $+0.13$ ($-0.97$, $+1.27$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Exp.~2: seen vs.\ unseen words.} As predicted, unseen words are far harder: 95.61\% vs.\ 71.90\% for the
+CRF and 95.44\% vs.\ 71.30\% for the softmax. Both beat word lookup on unseen words (65.9\%) but only tie the
+linear CRF (71.4\%). Fig.~\ref{fig:freq} breaks accuracy down by how often a word occurs in training: the
+seed-0 CRF's edge is largest for rare words seen 1--19 times (e.g.\ 84.9\% vs.\ 82.2\% for words seen once) and
+vanishes for words seen 20+ times. At the word level, the seed-0 CRF gets 90.51\% of test words fully right but
+only 48.88\% of unseen words.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/9_accuracy_by_word_frequency.png}
+\caption{Test syllable accuracy by the training frequency of the syllable's word (seed 0).}
+\label{fig:freq}
+\end{figure}
+
+\textbf{Exp.~3: learning curve.} Table~\ref{tab:lc} shows that the predicted growth of the CRF advantage with less
+data \emph{did not happen}: with 10\% or 30\% of the training articles, the two heads are within noise, with the
+softmax marginally ahead. Prediction (3) failed.
+
+\begin{table}[t]
+\centering
+\caption{Learning curve: test accuracy (\%), mean $\pm$ std over 3 seeds.}
+\label{tab:lc}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+train data & head & all & unseen & exact \\
+\midrule
+\multirow{2}{*}{10\%}  & CRF     & 85.94\pmv{.14} & 66.74\pmv{.28} & 40.77\pmv{.68} \\
+                       & softmax & 86.00\pmv{.24} & 66.60\pmv{.45} & 41.92\pmv{1.48} \\
+\multirow{2}{*}{30\%}  & CRF     & 90.11\pmv{.12} & 69.43\pmv{.34} & 50.50\pmv{.60} \\
+                       & softmax & 90.16\pmv{.07} & 69.84\pmv{.34} & 50.73\pmv{.93} \\
+\multirow{2}{*}{100\%} & CRF     & 93.39\pmv{.16} & 71.90\pmv{.38} & 60.15\pmv{.65} \\
+                       & softmax & 93.18\pmv{.07} & 71.30\pmv{.28} & 59.71\pmv{.73} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Training curves.} Fig.~\ref{fig:curves} shows that all runs train smoothly and that seeds behave alike.
+Training loss keeps falling while validation accuracy flattens after about 15 epochs, so early stopping chooses
+epochs 18--28 (CRF) and 22--35 (softmax). The CRF reaches 93\% validation accuracy in 9--10 epochs versus 17--21
+for the softmax, so it converges faster in epochs even though it ends only slightly higher. The CRF loss is summed
+over a sentence's syllables while the softmax loss is averaged, so CRF gradient norms are roughly ten times larger: clipping at 5
+is often active for the CRF, while softmax gradient norms stay well below 5 (per-component gradient-norm plots are in the repository).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/training_curves.pdf}
+\caption{Training curves for the full-data runs (3 seeds per head), from the MLflow logs. Left and middle: training
+loss per epoch (log scale; the two losses are on different scales). Right: validation accuracy; dots mark the
+early-stopping epoch.}
+\label{fig:curves}
+\end{figure*}
+
+\textbf{Error analysis} (seed-0 CRF). Per-tone recall ranges from 90.0\% (acute) to 97.4\% (vertical), and the
+most common confusion for every marked tone is with \emph{none}. The most frequently mistagged words are very
+common short syllables whose tone depends on the word's meaning, e.g.\ \emph{yu} (43 errors in 189 occurrences;
+gold \emph{y\`u}, predicted \emph{y\^u}), \emph{yi}, \emph{ki} and \emph{vi}. Unseen errors are mostly proper nouns
+and transliterations such as \emph{m\`a-chui-kh\^o}, predicted as \emph{m\^a-chui-kh\'o}.
+
+\section{Discussion}
+\textbf{Why the CRF barely helps.} A CRF helps when neighboring labels constrain each other, as BIO tags do in
+NER~\cite{reimers2017reporting}. Here they hardly do. In the training data, the mutual information between
+adjacent tags is $I(y_{t-1};y_t) = 0.025$ bits, against a tag entropy of $H(y_t) = 2.25$ bits (0.037 bits within
+a word). The CRF learns accordingly: the largest transition score is $|A_{ij}| = 0.29$, while the median gap between
+the best and second-best emission score is 11.9. Decoding the seed-0 CRF's emissions with Viterbi or with a plain
+argmax changes only 143 of 40,299 test predictions (0.35\%), and both get exactly 37,706 right. The CRF's small
+gain therefore comes mostly from how it shapes the BiLSTM during training (a sequence-level loss and faster
+convergence), not from transitions at decoding time. This also explains Exp.~3: a transition prior cannot help
+with less data when there is almost no transition structure to learn.
+
+\textbf{What worked.} The data pipeline gives a fair test (article-level split, train-only vocabularies), and the
+from-scratch CRF matches the reference library. Hyphen word-boundary features matter: in early tuning, removing
+the word-position embedding dropped the BiLSTM-CRF to 91.75\%. Training was cheap (under one GPU-hour for all runs).
+
+\textbf{What did not.} Neither neural model clearly beats the feature-based linear CRF, and unseen words (9.4\%
+of test syllables) stay near 72\%. Tone in \pfs{} is largely a lexical property of each morpheme, which
+sequence-level label dependencies cannot supply; it must come from the syllable itself or from wider context.
+
+\textbf{Limitations.} We use a single corpus (one Wikipedia dump with a standardized spelling), so the results may
+not transfer to informal text. Three seeds per setting give limited power, and only one of three paired tests was
+significant. About 14--15\% of sentences come from article templates, which are easy; hyperparameters were tuned on
+validation for the CRF and then shared with the softmax.
+
+\textbf{Improvements.} Unseen-word accuracy is the main target: pretrained subword or character language models
+over a larger Hakka corpus, Chinese-character (Hanzi) alignments where articles provide them, or dictionary
+features for morphemes. Constrained decoding, or higher-order or word-level CRFs, could test whether richer label
+structure exists than first-order tag transitions capture.
+
+\section{Conclusion}
+We built a Hakka tone-restoration benchmark from Wikipedia and compared BiLSTM taggers with a softmax head and a
+from-scratch CRF head across 18 GPU runs. The CRF is ahead on average (93.39\% vs.\ 93.18\%) but significantly so
+on only one seed, its predicted low-data advantage did not appear, and both models tie a feature-based linear CRF.
+We showed why: adjacent Hakka tones carry almost no information about each other, so the learned transition matrix
+is nearly flat and Viterbi decoding rarely overrides the emissions. Future work should focus on unseen words,
+where accuracy drops from about 95\% to 72\%, through pretrained representations and lexical resources rather than
+richer output layers.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
