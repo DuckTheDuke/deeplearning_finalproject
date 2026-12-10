@@ -130,6 +130,12 @@ Accuracy by how often a word appears in training:
 
 ![Accuracy by word frequency](figures/9_accuracy_by_word_frequency.png)
 
+## AI Usage
+
+AI was used throughout this project to help brainstorm and implement the model. It was also used to iron out any problems 
+I had when running things. Its value can not be understated, as this project probably could not have been completed in 
+a timely fashion without the use of it.
+
 ## Data and license
 
 - **Source:** the Hakka Wikipedia dump from 2023-11-01 (`wikimedia/wikipedia`, config `20231101.hak`, on
